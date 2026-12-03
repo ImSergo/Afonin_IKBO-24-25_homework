@@ -15,10 +15,14 @@ dist/
 .DS_Store
 Thumbs.db
 *.zip
+*.rar
 *.7z
 *.tar
 *.gz
 *.whl
+*.class
+*.o
+*.obj
 *.exe
 *.dll
 *.so

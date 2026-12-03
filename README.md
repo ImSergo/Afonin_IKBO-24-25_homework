@@ -1,7 +1,7 @@
 # Конфигурационное управление. Домашняя работа, вариант 2
 
 Утилита читает файл на учебном конфигурационном языке и записывает XML.
-Синтаксис проверяет Lark по грамматике `src/configuration.lark`.
+Грамматика Lark и преобразование в XML находятся в `src/translator.py`.
 Разбор, подстановка констант и подготовка XML завершаются до записи результата.
 
 ## Синтаксис и преобразование
@@ -87,15 +87,11 @@ const Port = +8080
 ## Тесты и проверки оформления
 
 ```text
-python -m pip install -r requirements-dev.txt
 python -m unittest discover -s tests -v
-python -m ruff check --select E4,E7,E9,E501,F,N,C901 --line-length 80 src tests
-python -m ruff check --select D1 src
-python -m radon cc -s -n C src tests
 python -m tests.check_repository
 ```
 
-На Windows тесты также запускаются командой `.\run.bat test`. Пустой отчёт
-Radon означает, что цикломатическая сложность каждой функции не превышает 10.
-Проверка репозитория использует отслеживаемые Git файлы и историю коммитов.
-Все команды проверок выполняются в GitHub Actions на Python 3.10 и 3.14.
+На Windows тесты также запускаются командой `.\run.bat test`.
+Проверка оформления использует отслеживаемые файлы и историю Git.
+GitHub Actions запускает те же проверки, а также Ruff и Radon,
+на Python 3.10 и 3.14. Команды для них заданы в `.github/workflows/check.yml`.

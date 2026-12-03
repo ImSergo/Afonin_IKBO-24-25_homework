@@ -3,24 +3,18 @@
 import argparse
 import sys
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import TemporaryDirectory
 
-from .parser import ConfigurationError, parse_configuration
-from .xml_output import render_xml
+from .translator import ConfigurationError, translate
 
 
 def write_xml(destination: Path, content: bytes) -> None:
     """Заменяет выходной файл после успешной записи всего документа."""
-    temporary_path = None
-    try:
-        with NamedTemporaryFile(dir=destination.parent, delete=False) as file:
-            temporary_path = Path(file.name)
-            file.write(content)
-        temporary_path.replace(destination)
-        temporary_path = None
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+    with TemporaryDirectory(dir=destination.parent) as directory:
+        temporary = Path(directory) / "result.xml"
+        temporary.touch(mode=0o600)
+        temporary.write_bytes(content)
+        temporary.replace(destination)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -37,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         text = args.input.read_text(encoding="utf-8-sig")
-        write_xml(args.output, render_xml(parse_configuration(text)))
+        write_xml(args.output, translate(text))
     except ConfigurationError as error:
         print(f"{args.input}:{error}", file=sys.stderr)
         return 1

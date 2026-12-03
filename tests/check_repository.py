@@ -16,40 +16,43 @@ SCOPED_COMMIT = re.compile(r"[a-z]+\([a-z0-9][a-z0-9-]*\)!?: \S.*")
 FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
+def require(condition: bool, message: str) -> None:
+    """Завершает проверку с сообщением о нарушении."""
+    if not condition:
+        raise SystemExit(message)
+
+
 def git_lines(*args: str) -> list[str]:
     """Возвращает строки вывода Git из текущего каталога."""
-    result = subprocess.run(
+    output = subprocess.check_output(
         ["git", "-c", "i18n.logOutputEncoding=UTF-8", *args],
-        check=True,
-        capture_output=True,
         encoding="utf-8",
     )
-    return result.stdout.splitlines()
+    return output.splitlines()
 
 
-def check_structure(files: set[str]) -> list[str]:
+def check_structure(files: set[str]) -> None:
     """Проверяет наличие обязательных файлов и каталогов."""
-    issues = [f"Отсутствует {name}" for name in sorted(REQUIRED_FILES - files)]
-    if not files & LAUNCHERS:
-        issues.append("Отсутствует run.bat, run.sh или Makefile")
+    for name in sorted(REQUIRED_FILES):
+        require(name in files, f"Отсутствует {name}")
+    require(bool(files & LAUNCHERS), "Отсутствует run.bat, run.sh или Makefile")
     for folder in ("src", "tests"):
-        if not any(path.startswith(f"{folder}/") for path in files):
-            issues.append(f"Отсутствует каталог {folder}/")
-    return issues
+        present = any(path.startswith(f"{folder}/") for path in files)
+        require(present, f"Отсутствует каталог {folder}/")
 
 
-def check_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+def check_function(
+    filename: Path, node: ast.FunctionDef | ast.AsyncFunctionDef
+) -> None:
     """Проверяет длину функции и количество её параметров."""
     args = node.args
     count = len(args.posonlyargs) + len(args.args) + len(args.kwonlyargs)
     count += int(args.vararg is not None) + int(args.kwarg is not None)
-    span = node.end_lineno - node.lineno + 1
-    issues = []
-    if span > MAX_FUNCTION_LINES:
-        issues.append(f"{node.name}: слишком длинная функция ({span} строк)")
-    if count > MAX_PARAMETERS:
-        issues.append(f"{node.name}: слишком много параметров ({count})")
-    return issues
+    start = min([node.lineno, *(item.lineno for item in node.decorator_list)])
+    span = node.end_lineno - start + 1
+    location = f"{filename}:{node.lineno}: {node.name}"
+    require(span <= MAX_FUNCTION_LINES, f"{location}: {span} строк в функции")
+    require(count <= MAX_PARAMETERS, f"{location}: {count} параметров")
 
 
 def is_numeric_literal(node: ast.expr) -> bool:
@@ -61,66 +64,47 @@ def is_numeric_literal(node: ast.expr) -> bool:
     )
 
 
-def check_python(filename: Path, content: str) -> list[str]:
+def check_python(filename: Path, content: str) -> None:
     """Проверяет ограничения функций и числовые литералы в сравнениях."""
-    issues = []
     for node in ast.walk(ast.parse(content, filename=str(filename))):
         if isinstance(node, FUNCTION_NODES):
-            issues.extend(
-                f"{filename}:{node.lineno}: {issue}"
-                for issue in check_function(node)
-            )
-        if isinstance(node, ast.Compare):
-            if any(map(is_numeric_literal, (node.left, *node.comparators))):
-                message = "числовой литерал в сравнении"
-                issues.append(f"{filename}:{node.lineno}: {message}")
-    return issues
+            check_function(filename, node)
+        elif isinstance(node, ast.Compare):
+            operands = (node.left, *node.comparators)
+            message = f"{filename}:{node.lineno}: числовой литерал в сравнении"
+            require(not any(map(is_numeric_literal, operands)), message)
 
 
-def check_file(filename: Path) -> list[str]:
+def check_file(filename: Path) -> None:
     """Проверяет текстовый формат и ограничения длины файла и строк."""
     try:
         content = filename.read_text(encoding="utf-8")
     except UnicodeDecodeError:
-        return [f"{filename}: ожидается текстовый файл в UTF-8"]
-    if "\x00" in content:
-        return [f"{filename}: бинарный файл"]
+        raise SystemExit(f"{filename}: ожидается файл в UTF-8") from None
+    require("\x00" not in content, f"{filename}: бинарный файл")
     lines = content.splitlines()
-    limit = MAX_PYTHON_LINE if filename.suffix == ".py" else MAX_OTHER_LINE
-    issues = [
-        f"{filename}:{index}: длина строки {len(line)} > {limit}"
-        for index, line in enumerate(lines, start=1)
-        if len(line) > limit
-    ]
-    if len(lines) > MAX_FILE_LINES:
-        issues.append(f"{filename}: слишком длинный файл ({len(lines)} строк)")
-    if filename.suffix == ".py":
-        issues.extend(check_python(filename, content))
-    return issues
+    require(len(lines) <= MAX_FILE_LINES, f"{filename}: {len(lines)} строк")
+    is_python = filename.suffix == ".py"
+    limit = MAX_PYTHON_LINE if is_python else MAX_OTHER_LINE
+    for index, line in enumerate(lines, start=1):
+        require(len(line) <= limit, f"{filename}:{index}: свыше {limit} знаков")
+    if is_python:
+        check_python(filename, content)
 
 
-def main() -> int:
-    """Печатает все нарушения или подтверждение успешной проверки."""
+def main() -> None:
+    """Проверяет отслеживаемые файлы и историю коммитов."""
     files = set(git_lines("ls-files"))
-    issues = check_structure(files)
+    check_structure(files)
     ignored = git_lines("ls-files", "-ci", "--exclude-per-directory=.gitignore")
-    issues.extend(
-        f"{path}: отслеживаемый файл исключён правилами .gitignore"
-        for path in ignored
-    )
-    issues.extend(
-        f"Некорректное сообщение коммита: {subject}"
-        for subject in git_lines("log", "--format=%s")
-        if not SCOPED_COMMIT.fullmatch(subject)
-    )
+    require(not ignored, f"Отслеживаемые файлы из .gitignore: {ignored}")
+    for subject in git_lines("log", "--format=%s"):
+        message = f"Некорректное сообщение коммита: {subject}"
+        require(bool(SCOPED_COMMIT.fullmatch(subject)), message)
     for filename in sorted(files):
-        issues.extend(check_file(Path(filename)))
-    if issues:
-        print("\n".join(issues))
-        return 1
+        check_file(Path(filename))
     print("Оформление репозитория и история коммитов: проверка пройдена.")
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
